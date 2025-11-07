@@ -9,6 +9,7 @@ import (
 type Config struct {
 	Server ServerConfig `mapstructure:",squash"`
 	DB     DBConfig     `mapstructure:",squash"`
+	JWT    JWTConfig    `mapstructure:",squash"`
 }
 
 type DBConfig struct {
@@ -25,6 +26,11 @@ type DBConfig struct {
 
 type ServerConfig struct {
 	HTTPPort string `mapstructure:"HTTP_PORT"`
+}
+
+type JWTConfig struct {
+	Secret   string        `mapstructure:"SECRET"`
+	TokenTTL time.Duration `mapstructure:"TOKEN_TTL"`
 }
 
 func MustLoad() *Config {
