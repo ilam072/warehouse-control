@@ -8,6 +8,7 @@ import (
 	"github.com/ilam072/warehouse-control/internal/types/domain"
 	"github.com/ilam072/warehouse-control/internal/types/dto"
 	"github.com/ilam072/warehouse-control/pkg/errutils"
+	"reflect"
 	"time"
 )
 
@@ -18,10 +19,15 @@ type ItemRepo interface {
 	UpdateItem(ctx context.Context, item domain.Item, actorID uuid.UUID, actorRole domain.UserRole) error
 	DeleteItem(ctx context.Context, id, actorID uuid.UUID, actorRole domain.UserRole) error
 	GetItemHistory(ctx context.Context, itemID uuid.UUID, from, to *time.Time, userID *uuid.UUID, action *string) ([]domain.ItemHistory, error)
+	GetTwoHistories(ctx context.Context, itemID uuid.UUID, id1, id2 int) (domain.ItemHistory, domain.ItemHistory, error)
 }
 
 type Item struct {
 	repo ItemRepo
+}
+
+func NewItem(repo ItemRepo) *Item {
+	return &Item{repo: repo}
 }
 
 func (i *Item) CreateItem(ctx context.Context, item dto.CreateItem, userID uuid.UUID, actorRole string) (uuid.UUID, error) {
@@ -159,4 +165,51 @@ func (i *Item) GetItemHistory(
 	}
 
 	return dtoList, nil
+}
+
+func (i *Item) GetDiff(ctx context.Context, itemID uuid.UUID, id1, id2 int) (dto.ItemDiff, error) {
+	const op = "service.item.GetItemHistory"
+
+	h1, h2, err := i.repo.GetTwoHistories(ctx, itemID, id1, id2)
+	if err != nil {
+		if errors.Is(err, repo.ErrItemHistoryNotFound) {
+			return dto.ItemDiff{}, errutils.Wrap(op, domain.ErrItemHistoryNotFound)
+		}
+		return dto.ItemDiff{}, errutils.Wrap(op, err)
+	}
+
+	data1 := mergeMaps(h1.OldData, h1.NewData)
+	data2 := mergeMaps(h2.OldData, h2.NewData)
+
+	diff := make(map[string]dto.ItemDiffField)
+
+	for k, v1 := range data1 {
+		v2, ok := data2[k]
+		if !ok || !reflect.DeepEqual(v1, v2) {
+			diff[k] = dto.ItemDiffField{From: v1, To: v2}
+		}
+	}
+
+	for k, v2 := range data2 {
+		if _, ok := data1[k]; !ok {
+			diff[k] = dto.ItemDiffField{From: nil, To: v2}
+		}
+	}
+
+	return dto.ItemDiff{
+		HistoryID1: id1,
+		HistoryID2: id2,
+		Diff:       diff,
+	}, nil
+}
+
+func mergeMaps(oldMap, newMap map[string]any) map[string]any {
+	out := make(map[string]any, len(oldMap)+len(newMap))
+	for k, v := range oldMap {
+		out[k] = v
+	}
+	for k, v := range newMap {
+		out[k] = v
+	}
+	return out
 }
