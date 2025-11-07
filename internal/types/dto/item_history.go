@@ -19,3 +19,14 @@ type GetItemHistory struct {
 type ItemHistoryList struct {
 	History []GetItemHistory `json:"history"`
 }
+
+type ItemDiffField struct {
+	From any `json:"from"`
+	To   any `json:"to"`
+}
+
+type ItemDiff struct {
+	HistoryID1 int                      `json:"history_id_1"`
+	HistoryID2 int                      `json:"history_id_2"`
+	Diff       map[string]ItemDiffField `json:"diff"`
+}

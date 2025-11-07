@@ -281,6 +281,34 @@ func (r *ItemRepo) GetItemHistory(
 	return history, nil
 }
 
+func (r *ItemRepo) GetTwoHistories(ctx context.Context, itemID uuid.UUID, id1, id2 int) (domain.ItemHistory, domain.ItemHistory, error) {
+	var h1, h2 domain.ItemHistory
+
+	q := `SELECT id, item_id, action, actor_id, actor_role, recorded_at, old_data, new_data 
+		  FROM item_history WHERE item_id =  $1 AND id = $2 `
+	if err := r.db.QueryRowContext(ctx, q, itemID, id1).Scan(
+		&h1.ID, &h1.ItemID, &h1.Action, &h1.ActorID,
+		&h1.ActorRole, &h1.RecordedAt, &h1.OldData, &h1.NewData,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ItemHistory{}, domain.ItemHistory{}, repo.ErrItemHistoryNotFound
+		}
+		return domain.ItemHistory{}, domain.ItemHistory{}, errutils.Wrap("failed to scan", err)
+	}
+
+	if err := r.db.QueryRowContext(ctx, q, itemID, id2).Scan(
+		&h2.ID, &h2.ItemID, &h2.Action, &h2.ActorID,
+		&h2.ActorRole, &h2.RecordedAt, &h2.OldData, &h2.NewData,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ItemHistory{}, domain.ItemHistory{}, repo.ErrItemHistoryNotFound
+		}
+		return domain.ItemHistory{}, domain.ItemHistory{}, errutils.Wrap("failed to scan", err)
+	}
+
+	return h1, h2, nil
+}
+
 // setActorContext устанавливает session variables для триггера аудита.
 func (r *ItemRepo) setActorContext(ctx context.Context, tx *sql.Tx, actorID uuid.UUID, actorRole domain.UserRole) error {
 	if actorID == uuid.Nil {
