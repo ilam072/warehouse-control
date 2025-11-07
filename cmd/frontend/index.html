@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <title>WarehouseControl — UI</title>
+    <style>
+        :root{--bg:#f6f7fb;--card:#fff;--muted:#6b7280;--accent:#2563eb}
+        body{font-family:Inter,ui-sans-serif,system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); margin:0; padding:24px; color:#111}
+        .container{max-width:1100px;margin:0 auto}
+        header{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+        h1{margin:0;font-size:20px}
+        .row{display:flex;gap:12px;align-items:center}
+        .card{background:var(--card);padding:12px;border-radius:8px;box-shadow:0 1px 2px rgba(16,24,40,0.04)}
+        input,select,textarea,button{font:inherit}
+        input,select,textarea{padding:8px;border:1px solid #ddd;border-radius:6px}
+        button{padding:8px 10px;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+        button.ghost{background:#e6eefc;color:var(--accent);border:1px solid #dbeafe}
+        .muted{color:var(--muted);font-size:13px}
+        table{width:100%;border-collapse:collapse;background:var(--card);margin-top:8px}
+        th,td{padding:8px;border:1px solid #efefef;text-align:left;vertical-align:top;font-size:14px}
+        th{background:#fafafa}
+        .actions button{margin-right:6px}
+        .hidden{display:none}
+        .flex{display:flex;gap:8px;align-items:center}
+        .stack{display:flex;flex-direction:column;gap:8px}
+        pre{background:#0b1220;color:#e6eef6;padding:8px;border-radius:6px;overflow:auto}
+        .small{font-size:13px}
+        .danger{background:#ef4444}
+        .pill{padding:6px 8px;border-radius:999px;background:#f1f5f9}
+        .filters{display:flex;gap:8px;flex-wrap:wrap}
+    </style>
+</head>
+<body>
+<div class="container">
+    <header>
+        <div>
+            <h1>WarehouseControl — Demo UI</h1>
+            <div class="muted">Подключение к API: <code>http://localhost:8080</code></div>
+        </div>
+        <div class="row">
+            <div id="userInfo" class="card hidden small"></div>
+            <button id="btnLogout" class="ghost hidden">Выйти</button>
+        </div>
+    </header>
+
+    <!-- LOGIN -->
+    <section id="loginSection" class="card">
+        <h2 style="margin:0 0 8px 0">Вход</h2>
+        <form id="loginForm" class="stack">
+            <div class="flex">
+                <input id="loginUsername" placeholder="Username" autocomplete="username" required />
+                <input id="loginPassword" placeholder="Password" type="password" autocomplete="current-password" required />
+                <button type="submit">Войти</button>
+            </div>
+            <div class="muted small">Вводите реальные credentials — запрос уходит на <code>/auth/sign-in</code>.</div>
+            <div id="loginError" class="muted small" style="color:#b00020"></div>
+        </form>
+    </section>
+
+    <!-- APP -->
+    <section id="app" class="hidden">
+        <div class="card" style="margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+                <div style="display:flex;gap:12px;align-items:center">
+                    <input id="searchInput" placeholder="Поиск по SKU или названию" />
+                    <button id="btnSearch" class="ghost">Поиск</button>
+                    <button id="btnClear" class="ghost">Сброс</button>
+                </div>
+                <div>
+                    <button id="btnCreate" class="hidden">Создать товар</button>
+                </div>
+            </div>
+
+            <div id="itemsArea" style="margin-top:12px"></div>
+        </div>
+
+        <!-- DETAILS / HISTORY / DIFF -->
+        <div id="detailArea" style="margin-top:12px"></div>
+    </section>
+</div>
+
+<script>
+    (() => {
+        const API = "http://localhost:8080";
+        const loginForm = document.getElementById("loginForm");
+        const loginUsername = document.getElementById("loginUsername");
+        const loginPassword = document.getElementById("loginPassword");
+        const loginError = document.getElementById("loginError");
+        const loginSection = document.getElementById("loginSection");
+        const app = document.getElementById("app");
+        const userInfo = document.getElementById("userInfo");
+        const btnLogout = document.getElementById("btnLogout");
+        const btnCreate = document.getElementById("btnCreate");
+        const itemsArea = document.getElementById("itemsArea");
+        const detailArea = document.getElementById("detailArea");
+        const searchInput = document.getElementById("searchInput");
+        const btnSearch = document.getElementById("btnSearch");
+        const btnClear = document.getElementById("btnClear");
+
+        // helpers
+        function getToken(){ return localStorage.getItem("wc_token") }
+        function setToken(t){ if(t){ localStorage.setItem("wc_token", t);} else { localStorage.removeItem("wc_token"); } }
+        function authHeaders(){ const t = getToken(); return t? { "Authorization": "Bearer " + t, "Content-Type":"application/json" } : {"Content-Type":"application/json"} }
+
+        function parseJwtPayload(token){
+            if(!token) return null;
+            try{
+                const p = token.split('.')[1];
+                const json = atob(p.replace(/-/g,'+').replace(/_/g,'/'));
+                return JSON.parse(decodeURIComponent(escape(json)));
+            }catch(e){ return null; }
+        }
+
+        function showLogin(){ loginSection.classList.remove("hidden"); app.classList.add("hidden"); userInfo.classList.add("hidden"); btnLogout.classList.add("hidden"); }
+        function showApp(){ loginSection.classList.add("hidden"); app.classList.remove("hidden"); userInfo.classList.remove("hidden"); btnLogout.classList.remove("hidden"); }
+
+        function showMsg(el, txt, timeout=3000){ el.textContent = txt; if(timeout>0){ setTimeout(()=>{ if(el.textContent===txt) el.textContent=''; }, timeout); } }
+
+        function showCreateButtonIfAllowed(){
+            const payload = parseJwtPayload(getToken());
+            if(payload && (payload.role==="admin")){
+                btnCreate.classList.remove("hidden");
+            } else {
+                btnCreate.classList.add("hidden");
+            }
+        }
+
+        async function apiFetch(path, opts={}){
+            const headers = Object.assign({}, authHeaders(), opts.headers || {});
+            const res = await fetch(API + path, {...opts, headers});
+            if(res.status === 401){
+                // token invalid or expired
+                alert("Unauthorized — please login again");
+                logout();
+                throw new Error("unauthorized");
+            }
+            const contentType = res.headers.get("content-type") || "";
+            if(contentType.includes("application/json")){
+                const json = await res.json();
+                if(!res.ok) throw Object.assign(new Error(json?.payload || json?.error || "server error"), { code: res.status, body: json });
+                return json;
+            } else {
+                if(!res.ok) throw new Error(await res.text());
+                return await res.text();
+            }
+        }
+
+        // LOGIN
+        loginForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            loginError.textContent = "";
+            try{
+                const body = { username: loginUsername.value.trim(), password: loginPassword.value };
+                const res = await fetch(API + "/auth/sign-in", { method:"POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) });
+                if(!res.ok){
+                    const txt = await res.text();
+                    loginError.textContent = txt || "Auth failed";
+                    return;
+                }
+                const json = await res.json();
+                if(!json.token){
+                    loginError.textContent = "No token in response";
+                    return;
+                }
+                setToken(json.token);
+                initAfterAuth();
+            }catch(err){
+                loginError.textContent = err.message || String(err);
+            }
+        });
+
+        btnLogout.addEventListener("click", logout);
+
+        function logout(){
+            setToken(null);
+            loginUsername.value = "";
+            loginPassword.value = "";
+            detailArea.innerHTML = "";
+            itemsArea.innerHTML = "";
+            showLogin();
+        }
+
+        // init if token exists
+        function initAfterAuth(){
+            const payload = parseJwtPayload(getToken());
+            if(!payload){
+                showLogin();
+                return;
+            }
+            userInfo.innerHTML = `<div><strong>${payload.username || payload.user_id || 'user'}</strong> <span class="pill">${payload.role||''}</span></div>`;
+            showApp();
+            showCreateButtonIfAllowed();
+            loadItems();
+        }
+
+        // ITEMS: list / create / edit / delete / view
+        btnSearch.addEventListener("click", ()=> loadItems(searchInput.value.trim() || null));
+        btnClear.addEventListener("click", ()=> { searchInput.value=''; loadItems(); });
+
+        btnCreate.addEventListener("click", showCreateForm);
+
+        async function loadItems(search=null){
+            itemsArea.innerHTML = '<div class="muted">Загрузка...</div>';
+            try{
+                const q = search ? `?search=${encodeURIComponent(search)}` : "";
+                const json = await apiFetch("/api/items" + q, { method: "GET" });
+
+                const items = Array.isArray(json) ? json : (json.items || []);
+                renderItemsTable(items);
+            }catch(err){
+                itemsArea.innerHTML = `<div style="color:#b00020">Ошибка: ${err.message}</div>`;
+            }
+        }
+
+        function renderItemsTable(items){
+            const div = document.createElement("div");
+            div.className = "card";
+            if(items.length === 0){
+                div.innerHTML = "<div class='muted'>Товары не найдены</div>";
+                itemsArea.innerHTML = ""; itemsArea.appendChild(div); return;
+            }
+            const table = document.createElement("table");
+            let html = "<thead><tr><th>SKU</th><th>Название</th><th>Кол-во</th><th>Действия</th></tr></thead><tbody>";
+            for(const it of items){
+                html += `<tr>
+        <td>${escapeHtml(it.sku || "")}</td>
+        <td>${escapeHtml(it.title || "")}</td>
+        <td>${escapeHtml(String(it.quantity ?? 0))}</td>
+        <td class="actions"></td>
+      </tr>`;
+            }
+            html += "</tbody>";
+            table.innerHTML = html;
+            // attach row actions
+            const tbody = table.querySelector("tbody");
+            Array.from(tbody.rows).forEach((row, idx) => {
+                const it = items[idx];
+                const actionsTd = row.cells[3];
+                const viewBtn = createBtn("Просмотр", () => viewItem(it.id));
+                actionsTd.appendChild(viewBtn);
+
+                const payload = parseJwtPayload(getToken());
+                if(payload && (payload.role === "admin" || payload.role === "manager")){
+                    const editBtn = createBtn("Правка", () => showEditForm(it));
+                    actionsTd.appendChild(editBtn);
+                }
+                if(payload && payload.role === "admin"){
+                    const delBtn = createBtn("Удалить", () => deleteItem(it.id), "danger");
+                    actionsTd.appendChild(delBtn);
+                }
+                const histBtn = createBtn("История", () => openHistory(it.id, it));
+                actionsTd.appendChild(histBtn);
+            });
+
+            div.innerHTML = "";
+            div.appendChild(table);
+            itemsArea.innerHTML = ""; itemsArea.appendChild(div);
+        }
+
+        function createBtn(text, onClick, kind){
+            const btn = document.createElement("button");
+            btn.textContent = text;
+            if(kind === "danger") btn.classList.add("danger");
+            btn.addEventListener("click", onClick);
+            btn.style.marginRight = "6px";
+            btn.style.fontSize = "13px";
+            return btn;
+        }
+
+        async function viewItem(id){
+            detailArea.innerHTML = "<div class='card'>Загрузка...</div>";
+            try{
+                const json = await apiFetch(`/api/items/${id}`, { method: "GET" });
+
+                const item = json.item || json;
+                renderItemDetail(item);
+            }catch(err){
+                detailArea.innerHTML = `<div class="card" style="color:#b00020">Ошибка: ${err.message}</div>`;
+            }
+        }
+
+        function renderItemDetail(item){
+            const html = `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <h3 style="margin:0">${escapeHtml(item.title || item.sku || "—")}</h3>
+            <div class="muted small">SKU: ${escapeHtml(item.sku || "")} • Quantity: ${escapeHtml(String(item.quantity ?? 0))}</div>
+          </div>
+          <div class="flex">
+            <button class="ghost" onclick="openHistory('${item.id}', ${JSON.stringify(escapeAttrItem(item))})">История</button>
+          </div>
+        </div>
+      </div>
+    `;
+            detailArea.innerHTML = html;
+        }
+
+        function escapeHtml(s){ return String(s || "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;") }
+        function escapeAttrItem(i){ return { id:i.id, sku:i.sku, title:i.title, quantity:i.quantity } }
+
+        // CREATE / EDIT
+        function showCreateForm(){
+            detailArea.innerHTML = createItemFormHtml();
+            attachCreateFormHandlers();
+        }
+
+        function showEditForm(item){
+            detailArea.innerHTML = createItemFormHtml(item);
+            attachCreateFormHandlers(item);
+        }
+
+        function createItemFormHtml(item){
+            const isEdit = !!item;
+            return `
+      <div class="card">
+        <h3>${isEdit ? "Редактировать товар" : "Создать товар"}</h3>
+        <div class="stack">
+          <input id="f_sku" placeholder="SKU" value="${escapeHtml(item?.sku||'')}" />
+          <input id="f_title" placeholder="Название" value="${escapeHtml(item?.title||'')}" />
+          <textarea id="f_desc" placeholder="Description">${escapeHtml(item?.description||'')}</textarea>
+          <input id="f_qty" type="number" placeholder="Quantity" value="${escapeHtml(String(item?.quantity ?? 0))}" />
+          <div style="display:flex;gap:8px">
+            <button id="f_save">${isEdit ? "Сохранить" : "Создать"}</button>
+            <button id="f_cancel" class="ghost">Отмена</button>
+            ${isEdit ? `<button id="f_delete" class="danger">Удалить</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+        }
+
+        function attachCreateFormHandlers(item){
+            document.getElementById("f_cancel").addEventListener("click", () => { detailArea.innerHTML = ""; });
+            document.getElementById("f_save").addEventListener("click", async () => {
+                const payload = {
+                    sku: document.getElementById("f_sku").value.trim(),
+                    title: document.getElementById("f_title").value.trim(),
+                    description: document.getElementById("f_desc").value.trim(),
+                    quantity: Number(document.getElementById("f_qty").value) || 0
+                };
+                if(!payload.sku || !payload.title){ alert("SKU и title обязательны"); return; }
+                try{
+                    if(item && item.id){
+                        await apiFetch(`/api/items/${item.id}`, { method:"PUT", body: JSON.stringify(payload) });
+                        alert("Сохранено");
+                    } else {
+                        const json = await apiFetch(`/api/items`, { method:"POST", body: JSON.stringify(payload) });
+                        alert("Создано");
+                    }
+                    await loadItems();
+                    detailArea.innerHTML = "";
+                }catch(err){
+                    alert("Ошибка: " + (err.message || err));
+                }
+            });
+            if(item && item.id){
+                document.getElementById("f_delete").addEventListener("click", async () => {
+                    if(!confirm("Удалить товар?")) return;
+                    try{
+                        await apiFetch(`/api/items/${item.id}`, { method:"DELETE" });
+                        alert("Удалено");
+                        detailArea.innerHTML = "";
+                        await loadItems();
+                    }catch(err){
+                        alert("Ошибка: "+err.message);
+                    }
+                });
+            }
+        }
+
+        async function deleteItem(id){
+            if(!confirm("Удалить товар?")) return;
+            try{
+                await apiFetch(`/api/items/${id}`, { method: "DELETE" });
+                await loadItems();
+                detailArea.innerHTML = "";
+            }catch(err){
+                alert("Ошибка: " + err.message);
+            }
+        }
+
+        // HISTORY view & filters & CSV export
+        async function openHistory(itemId, item){
+            detailArea.innerHTML = `<div class="card">Загрузка истории...</div>`;
+            try{
+                const html = `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><h3>History — ${escapeHtml(item?.title || itemId)}</h3><div class="muted small">Item ID: ${itemId}</div></div>
+            <div class="flex">
+              <button id="backBtn" class="ghost">Назад</button>
+            </div>
+          </div>
+
+          <div style="margin-top:8px" class="filters">
+            <input id="filter_from" type="datetime-local" />
+            <input id="filter_to" type="datetime-local" />
+            <input id="filter_user" placeholder="user_id (uuid)" />
+            <select id="filter_action">
+              <option value="">— действие —</option>
+              <option>INSERT</option>
+              <option>UPDATE</option>
+              <option>DELETE</option>
+            </select>
+            <button id="applyFilters" class="ghost">Применить</button>
+            <button id="exportCSV" class="ghost">Экспорт CSV</button>
+          </div>
+
+          <div id="historyList" style="margin-top:12px">Загрузка...</div>
+
+          <div id="diffArea" style="margin-top:12px"></div>
+        </div>
+      `;
+                detailArea.innerHTML = html;
+
+                document.getElementById("backBtn").addEventListener("click", ()=>{ detailArea.innerHTML = ""; });
+                document.getElementById("applyFilters").addEventListener("click", ()=> loadHistory(itemId));
+                document.getElementById("exportCSV").addEventListener("click", ()=> exportHistoryCSV(itemId));
+
+                await loadHistory(itemId);
+            }catch(err){
+                detailArea.innerHTML = `<div class="card" style="color:#b00020">Ошибка: ${err.message}</div>`;
+            }
+        }
+
+        async function loadHistory(itemId){
+            const fromEl = document.getElementById("filter_from");
+            const toEl = document.getElementById("filter_to");
+            const userEl = document.getElementById("filter_user");
+            const actionEl = document.getElementById("filter_action");
+            const params = new URLSearchParams();
+            if(fromEl && fromEl.value) params.set("from", new Date(fromEl.value).toISOString());
+            if(toEl && toEl.value) params.set("to", new Date(toEl.value).toISOString());
+            if(userEl && userEl.value) params.set("user_id", userEl.value.trim());
+            if(actionEl && actionEl.value) params.set("action", actionEl.value);
+
+            try{
+                const json = await apiFetch(`/api/items/${itemId}/history?` + params.toString(), { method: "GET" });
+                const history = json.history || json;
+                renderHistoryList(itemId, history);
+            }catch(err){
+                document.getElementById("historyList").innerHTML = `<div style="color:#b00020">Ошибка: ${err.message}</div>`;
+            }
+        }
+
+        function renderHistoryList(itemId, history){
+            const container = document.getElementById("historyList");
+            if(!history || history.length === 0){ container.innerHTML = "<div class='muted'>Записей нет</div>"; return; }
+            let html = `<table><thead><tr><th>ID</th><th>Action</th><th>Actor</th><th>Role</th><th>At</th><th>Old</th><th>New</th><th></th></tr></thead><tbody>`;
+            history.forEach(h => {
+                html += `<tr>
+        <td>${h.id}</td>
+        <td>${h.action}</td>
+        <td>${h.actor_id || ''}</td>
+        <td>${h.actor_role || ''}</td>
+        <td>${new Date(h.recorded_at).toLocaleString()}</td>
+        <td><pre style="max-width:300px">${escapeHtml(JSON.stringify(h.old_data || {}, null, 2))}</pre></td>
+        <td><pre style="max-width:300px">${escapeHtml(JSON.stringify(h.new_data || {}, null, 2))}</pre></td>
+        <td>
+          <button onclick="computeDiff('${itemId}', ${h.id}, ${h.id})">Diff self</button>
+          <button onclick="prepareDiff('${itemId}', ${h.id})">Select for diff</button>
+        </td>
+      </tr>`;
+            });
+            html += "</tbody></table><div style='margin-top:8px'><span class='muted small'>Для сравнения: выберите две записи (Select for diff), затем нажмите Compute diff</span></div>";
+            container.innerHTML = html;
+
+            // add diff controls
+            const diffArea = document.getElementById("diffArea");
+            diffArea.innerHTML = `
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <input id="diff_id1" placeholder="history id 1" />
+        <input id="diff_id2" placeholder="history id 2" />
+        <button id="btnComputeDiff" class="ghost">Compute diff</button>
+        <div id="diffMsg" class="muted small"></div>
+      </div>
+      <div id="diffResult" style="margin-top:8px"></div>
+    `;
+            document.getElementById("btnComputeDiff").addEventListener("click", ()=>{
+                const i1 = document.getElementById("diff_id1").value.trim();
+                const i2 = document.getElementById("diff_id2").value.trim();
+                if(!i1 || !i2){ alert("Укажите оба id"); return; }
+                computeDiff(itemId, Number(i1), Number(i2));
+            });
+        }
+
+        window.prepareDiff = (itemId, id) => {
+            const i1 = document.getElementById("diff_id1");
+            if(!i1.value) i1.value = id; else {
+                const i2 = document.getElementById("diff_id2");
+                if(!i2.value) i2.value = id; else {
+                    i1.value = i2.value;
+                    i2.value = id;
+                }
+            }
+            document.getElementById("diffMsg").textContent = `selected ${document.getElementById("diff_id1").value} vs ${document.getElementById("diff_id2").value}`;
+        };
+
+        async function computeDiff(itemId, id1, id2) {
+            const resDiv = document.getElementById("diffResult");
+            resDiv.innerHTML = "Loading diff...";
+            try {
+                const json = await apiFetch(`/api/items/${itemId}/diff?history_id1=${id1}&history_id2=${id2}`, { method: "GET" });
+                const data = json.diff;
+
+                if (!data || !data.diff || Object.keys(data.diff).length === 0) {
+                    resDiv.innerHTML = "<div class='muted'>No differences</div>";
+                    return;
+                }
+
+                resDiv.innerHTML = `<pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+
+            } catch (err) {
+                resDiv.innerHTML = `<div style="color:#b00020">Ошибка: ${err.message}</div>`;
+            }
+        }
+
+        // CSV export for history
+        async function exportHistoryCSV(itemId){
+            try{
+                const container = document.getElementById("historyList");
+                if(!container) return;
+
+                const json = await apiFetch(`/api/items/${itemId}/history`, { method: "GET" });
+                const history = json.history || json;
+                if(!history || history.length === 0){ alert("Нет записей"); return; }
+                // collect keys from old/new
+                const keys = new Set();
+                history.forEach(h => {
+                    const o = h.old_data || {};
+                    const n = h.new_data || {};
+                    Object.keys(o).forEach(k=>keys.add(k));
+                    Object.keys(n).forEach(k=>keys.add(k));
+                });
+                const cols = ["id", "action", "actor_id", "actor_role", "recorded_at", ...Array.from(keys)];
+                const rows = history.map(h => {
+                    const base = [h.id, h.action, h.actor_id || "", h.actor_role || "", h.recorded_at];
+                    const kv = Array.from(keys).map(k => {
+                        const val = (h.new_data && h.new_data[k] !== undefined) ? h.new_data[k] : (h.old_data && h.old_data[k] !== undefined ? h.old_data[k] : "");
+                        return `"${String(val).replace(/\"/g,'""')}"`;
+                    });
+                    return base.concat(kv).join(",");
+                });
+                const csv = cols.join(",") + "\n" + rows.join("\n");
+                const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url; a.download = `history-${itemId}.csv`; a.click(); URL.revokeObjectURL(url);
+            }catch(err){
+                alert("Ошибка экспорта: " + err.message);
+            }
+        }
+
+        // helpers
+        function escapeHtml(s){ return String(s||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;"); }
+
+        // start / init
+        if(getToken()){
+            try{ initAfterAuth(); } catch(e){ showLogin(); }
+        } else { showLogin(); }
+
+        // expose for debug
+        window._wc = { apiFetch, loadItems, viewItem, getToken, setToken, parseJwtPayload };
+    })();
+</script>
+</body>
+</html>

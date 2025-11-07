@@ -2,7 +2,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 CREATE TYPE audit_action AS ENUM ('INSERT', 'UPDATE', 'DELETE');
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
         id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
         username text NOT NULL UNIQUE,
         password_hash text NOT NULL,
@@ -10,7 +10,7 @@ CREATE TABLE users (
         created_at timestamptz DEFAULT now()
 );
 
-CREATE TABLE items (
+CREATE TABLE IF NOT EXISTS items (
         id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
         sku text NOT NULL UNIQUE,
         title text NOT NULL,
@@ -21,9 +21,9 @@ CREATE TABLE items (
         updated_at timestamptz DEFAULT now()
 );
 
-CREATE INDEX idx_items_sku ON items(sku);
+CREATE INDEX IF NOT EXISTS idx_items_sku ON items(sku);
 
-CREATE TABLE item_history (
+CREATE TABLE IF NOT EXISTS item_history (
         id bigserial PRIMARY KEY,
         item_id uuid REFERENCES items(id) ON DELETE CASCADE,
         action audit_action NOT NULL,
@@ -34,4 +34,5 @@ CREATE TABLE item_history (
         new_data jsonb
 );
 
-CREATE INDEX idx_item_history_item_id_recorded_at_desc ON item_history(item_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_item_history_item_id_recorded_at_desc
+    ON item_history(item_id, recorded_at DESC);

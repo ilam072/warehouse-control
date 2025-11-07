@@ -65,6 +65,7 @@ func main() {
 	// user
 	auth.POST("sign-up", userHandler.SignUp)
 	auth.POST("sign-in", userHandler.SignIn)
+	auth.PATCH("/users/:id/role", middlewares.RequireRoles("admin"), userHandler.UpdateRole)
 
 	api := engine.Group("/api", middlewares.Auth(manager))
 	// items

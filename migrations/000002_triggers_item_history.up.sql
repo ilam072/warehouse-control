@@ -1,18 +1,18 @@
-CREATE OR REPLACE FUNCTION app.current_setting_safe(key text)
+CREATE OR REPLACE FUNCTION current_setting_safe(key text)
     RETURNS text AS $$
 BEGIN
     RETURN current_setting(key, true);
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION app.items_history_trigger()
+CREATE OR REPLACE FUNCTION items_history_trigger()
     RETURNS trigger AS $$
 DECLARE
     v_actor_id uuid;
     v_actor_role text;
 BEGIN
-    v_actor_id := (app.current_setting_safe('app.current_user_id'))::uuid;
-    v_actor_role := app.current_setting_safe('app.current_user_role');
+    v_actor_id := (current_setting_safe('app.current_user_id'))::uuid;
+    v_actor_role := current_setting_safe('app.current_user_role');
 
     IF v_actor_id IS NULL THEN
         RAISE WARNING 'current_user_id not set — history record will have null actor_id';
@@ -40,6 +40,11 @@ END;
 $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_items_history ON items;
-CREATE TRIGGER trg_items_history
-    AFTER INSERT OR UPDATE OR DELETE ON items
-    FOR EACH ROW EXECUTE FUNCTION app.items_history_trigger();
+
+CREATE TRIGGER trg_items_history_insert_update
+    AFTER INSERT OR UPDATE ON items
+    FOR EACH ROW EXECUTE FUNCTION items_history_trigger();
+
+CREATE TRIGGER trg_items_history_delete
+    BEFORE DELETE ON items
+    FOR EACH ROW EXECUTE FUNCTION items_history_trigger();
