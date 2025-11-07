@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/lib/pq"
@@ -267,14 +268,33 @@ func (r *ItemRepo) GetItemHistory(
 	defer rows.Close()
 
 	var history []domain.ItemHistory
+	var oldDataBytes, newDataBytes []byte
+
 	for rows.Next() {
 		var h domain.ItemHistory
 		if err := rows.Scan(
 			&h.ID, &h.ItemID, &h.Action, &h.ActorID, &h.ActorRole,
-			&h.RecordedAt, &h.OldData, &h.NewData,
+			&h.RecordedAt, &oldDataBytes, &newDataBytes,
 		); err != nil {
 			return nil, errutils.Wrap("failed to scan history", err)
 		}
+
+		if len(oldDataBytes) > 0 {
+			var m map[string]interface{}
+			if err := json.Unmarshal(oldDataBytes, &m); err != nil {
+				return nil, errutils.Wrap("failed to unmarshal old_data", err)
+			}
+			h.OldData = m
+		}
+
+		if len(newDataBytes) > 0 {
+			var m map[string]interface{}
+			if err := json.Unmarshal(newDataBytes, &m); err != nil {
+				return nil, errutils.Wrap("failed to unmarshal new_data", err)
+			}
+			h.NewData = m
+		}
+
 		history = append(history, h)
 	}
 
@@ -285,25 +305,51 @@ func (r *ItemRepo) GetTwoHistories(ctx context.Context, itemID uuid.UUID, id1, i
 	var h1, h2 domain.ItemHistory
 
 	q := `SELECT id, item_id, action, actor_id, actor_role, recorded_at, old_data, new_data 
-		  FROM item_history WHERE item_id =  $1 AND id = $2 `
-	if err := r.db.QueryRowContext(ctx, q, itemID, id1).Scan(
-		&h1.ID, &h1.ItemID, &h1.Action, &h1.ActorID,
-		&h1.ActorRole, &h1.RecordedAt, &h1.OldData, &h1.NewData,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return domain.ItemHistory{}, domain.ItemHistory{}, repo.ErrItemHistoryNotFound
+		  FROM item_history WHERE item_id = $1 AND id = $2`
+
+	// Helper для сканирования и декодирования JSON
+	scanHistory := func(id int) (domain.ItemHistory, error) {
+		var h domain.ItemHistory
+		var oldDataBytes, newDataBytes []byte
+
+		if err := r.db.QueryRowContext(ctx, q, itemID, id).Scan(
+			&h.ID, &h.ItemID, &h.Action, &h.ActorID,
+			&h.ActorRole, &h.RecordedAt, &oldDataBytes, &newDataBytes,
+		); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return domain.ItemHistory{}, repo.ErrItemHistoryNotFound
+			}
+			return domain.ItemHistory{}, errutils.Wrap("failed to scan", err)
 		}
-		return domain.ItemHistory{}, domain.ItemHistory{}, errutils.Wrap("failed to scan", err)
+
+		if len(oldDataBytes) > 0 {
+			var m map[string]interface{}
+			if err := json.Unmarshal(oldDataBytes, &m); err != nil {
+				return domain.ItemHistory{}, errutils.Wrap("failed to unmarshal old_data", err)
+			}
+			h.OldData = m
+		}
+
+		if len(newDataBytes) > 0 {
+			var m map[string]interface{}
+			if err := json.Unmarshal(newDataBytes, &m); err != nil {
+				return domain.ItemHistory{}, errutils.Wrap("failed to unmarshal new_data", err)
+			}
+			h.NewData = m
+		}
+
+		return h, nil
 	}
 
-	if err := r.db.QueryRowContext(ctx, q, itemID, id2).Scan(
-		&h2.ID, &h2.ItemID, &h2.Action, &h2.ActorID,
-		&h2.ActorRole, &h2.RecordedAt, &h2.OldData, &h2.NewData,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return domain.ItemHistory{}, domain.ItemHistory{}, repo.ErrItemHistoryNotFound
-		}
-		return domain.ItemHistory{}, domain.ItemHistory{}, errutils.Wrap("failed to scan", err)
+	var err error
+	h1, err = scanHistory(id1)
+	if err != nil {
+		return domain.ItemHistory{}, domain.ItemHistory{}, err
+	}
+
+	h2, err = scanHistory(id2)
+	if err != nil {
+		return domain.ItemHistory{}, domain.ItemHistory{}, err
 	}
 
 	return h1, h2, nil
@@ -315,12 +361,18 @@ func (r *ItemRepo) setActorContext(ctx context.Context, tx *sql.Tx, actorID uuid
 		return nil
 	}
 
-	if _, err := tx.ExecContext(ctx, `SET LOCAL app.current_user_id = $1`, actorID); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`SELECT set_config('app.current_user_id', $1, true)`,
+		actorID.String(),
+	); err != nil {
 		return errutils.Wrap("failed to set session user id", err)
 	}
 
 	if actorRole != "" {
-		if _, err := tx.ExecContext(ctx, `SET LOCAL app.current_user_role = $1`, actorRole); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			`SELECT set_config('app.current_user_role', $1, true)`,
+			string(actorRole),
+		); err != nil {
 			return errutils.Wrap("failed to set session user role", err)
 		}
 	}
